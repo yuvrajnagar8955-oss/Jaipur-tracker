@@ -25,6 +25,7 @@
   dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin-top:8px}
   .veh{display:grid;place-items:center;font-size:20px;border-radius:50%;border:2px solid var(--c);background:var(--bg);color:var(--c)}
   .veh.sel{box-shadow:0 0 0 5px var(--c)}
+  .live-badge{position:absolute;top:-8px;right:-22px;padding:2px 4px;border-radius:4px;background:#1b9b75;color:#fff;font-size:8px;font-weight:700;letter-spacing:.3px}
   .byline{margin-top:4px;font-size:12px;font-weight:700;color:var(--mute)}
   /* Sits just right of the zoom buttons; the info panel may cover it on phones */
   #badge{position:fixed;z-index:999;left:56px;bottom:10px;padding:6px 10px;font-size:12px;font-weight:600;background:var(--bg);border:1px solid var(--line);border-radius:8px}
@@ -37,7 +38,7 @@
 
 <div class="box" id="controls">
   <h1>Jaipur Transit & Airspace</h1>
-  <small>Simulated data, not real positions</small>
+  <small id="flight-status">Loading live flight data…</small>
   <div class="byline">Created by KESHAV NAGAR</div>
   <input type="search" id="search" list="ids" placeholder="Search ID, e.g. AI-612, then Enter" aria-label="Search vehicle ID">
   <datalist id="ids"></datalist>
@@ -96,6 +97,12 @@ const vehicles = [
   make('VT-HLA','heli',helis.amer,'Amer sightseeing',140,0.3,1,2500),
   make('VT-HLB','heli',helis.patrol,'Airport shuttle',160,0.6,1,2000)
 ];
+const simulatedPlanes = vehicles.filter(v => v.type === 'plane');
+let livePlanes = [];
+let usingLiveAircraft = false;
+const activeVehicles = () => usingLiveAircraft
+  ? [...vehicles.filter(v => v.type !== 'plane'), ...livePlanes]
+  : vehicles;
 
 /* ========== 4. SIMULATION MATH ========== */
 const km = (a,b) => map.distance([a[0],a[1]], [b[0],b[1]]) / 1000;
@@ -148,29 +155,34 @@ function locate(v){
 let selected = null, playing = true;
 const info = document.getElementById('info');
 const visible = t => document.querySelector(`[data-type="${t}"]`).checked;
+const flightStatus = document.getElementById('flight-status');
+const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({
+  '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
+})[char]);
 
 function makeIcon(v){
   // The ✈ glyph points east, so subtract 90 degrees from the compass heading
   const turn = v.type === 'plane' ? `transform:rotate(${v.heading-90}deg)` : '';
   return L.divIcon({className:'', iconSize:[34,34], html:
-    `<div class="veh ${v===selected?'sel':''}" style="--c:var(--${v.type});width:34px;height:34px"><span style="${turn}">${TYPES[v.type].icon}</span></div>`});
+    `<div class="veh ${v===selected?'sel':''}" style="--c:var(--${v.type});width:34px;height:34px;position:relative"><span style="${turn}">${TYPES[v.type].icon}</span>${v.live?'<span class="live-badge">LIVE</span>':''}</div>`});
 }
 function showInfo(){
   info.style.display = selected ? 'block' : 'none';
   if (!selected) return;
   const v = selected, moving = v.wait <= 0;
-  const status = !playing ? 'Paused' : v.type==='metro' ? (moving?'In transit':'At station') : 'Airborne';
+  const status = v.live ? 'LIVE · OpenSky GPS' : !playing ? 'Paused' : v.type==='metro' ? (moving?'In transit':'At station') : 'Airborne';
   const rows = [
     ['Type', TYPES[v.type].label],
     [v.type==='metro'?'Line':'Route', v.line],
-    ['Speed', `${moving && playing ? v.speed : 0} km/h`],
-    ...(v.type==='metro' ? [] : [['Altitude', `${v.alt.toLocaleString()} ft`], ['Heading', `${v.heading}°`]]),
+    ['Speed', `${v.live ? (v.speed == null ? 'N/A' : `${Math.round(v.speed)} km/h`) : `${moving && playing ? v.speed : 0} km/h`}`],
+    ...(v.type==='metro' ? [] : [['Altitude', `${v.alt == null ? 'N/A' : `${Math.round(v.alt).toLocaleString()} ft`}`], ['Heading', `${v.heading}°`]]),
+    ...(v.live ? [['ICAO24', v.icao]] : []),
     ['Status', status], ['Next', v.next]
   ];
-  info.innerHTML = `<h2>${v.id}</h2><dl>${rows.map(r=>`<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join('')}</dl><button onclick="select(null)">Close</button>`;
+  info.innerHTML = `<h2>${escapeHtml(v.id)}</h2><dl>${rows.map(r=>`<dt>${escapeHtml(r[0])}</dt><dd>${escapeHtml(r[1])}</dd>`).join('')}</dl><button onclick="select(null)">Close</button>`;
 }
 // Rebuild the panel only on selection and once a second, so Close stays clickable
-function select(v){ selected = v; vehicles.forEach(draw); showInfo(); }
+function select(v){ selected = v; activeVehicles().forEach(draw); showInfo(); }
 
 function draw(v){
   v.marker.setLatLng(v.pos);
@@ -178,17 +190,26 @@ function draw(v){
   const key = `${v.heading}|${v===selected}`;
   if (v.key !== key) { v.marker.setIcon(makeIcon(v)); v.key = key; }
 }
-vehicles.forEach(v => {
-  locate(v);
+function addMarker(v){
   v.marker = L.marker(v.pos, {title:v.id}).on('click', ()=>select(v)).addTo(map);
   draw(v);
-  document.getElementById('ids').insertAdjacentHTML('beforeend', `<option value="${v.id}">`);
-});
+}
+vehicles.forEach(v => { locate(v); addMarker(v); });
 
 /* ========== 6. CONTROLS ========== */
-Object.keys(TYPES).forEach(t => document.getElementById('n-'+t).textContent = vehicles.filter(v=>v.type===t).length);
+function refreshVehicleLists(){
+  const current = activeVehicles();
+  Object.keys(TYPES).forEach(t => document.getElementById('n-'+t).textContent = current.filter(v=>v.type===t).length);
+  const ids = document.getElementById('ids');
+  ids.replaceChildren(...current.map(v => {
+    const option = document.createElement('option');
+    option.value = v.id;
+    return option;
+  }));
+}
+refreshVehicleLists();
 document.querySelectorAll('[data-type]').forEach(box => box.onchange = () => {
-  vehicles.filter(v=>v.type===box.dataset.type).forEach(v => box.checked ? v.marker.addTo(map) : v.marker.remove());
+  activeVehicles().filter(v=>v.type===box.dataset.type).forEach(v => box.checked ? v.marker.addTo(map) : v.marker.remove());
   if (selected && !visible(selected.type)) select(null);
 });
 document.getElementById('play').onclick = e => {
@@ -199,36 +220,108 @@ document.getElementById('play').onclick = e => {
 document.getElementById('search').onchange = e => {
   const q = e.target.value.trim().toLowerCase();
   if (!q) return;
-  const v = vehicles.find(x => x.id.toLowerCase().includes(q));
+  const v = activeVehicles().find(x => x.id.toLowerCase().includes(q) || (x.icao && x.icao.toLowerCase().includes(q)));
   if (!v) { e.target.value=''; e.target.placeholder=`No match for "${q}". Try JM-01`; return; }
   const box = document.querySelector(`[data-type="${v.type}"]`);
   if (!box.checked) { box.checked = true; box.onchange(); }
   select(v); map.setView(v.pos, 14);
 };
 
-/* ========== 7. ANIMATION LOOP ========== */
+/* ========== 7. LIVE AIRCRAFT ========== */
+const OPENSKY_URL = 'https://opensky-network.org/api/states/all?lamin=25.5&lomin=74.5&lamax=28.0&lomax=77.0&extended=1';
+const METERS_TO_FEET = 3.28084;
+const METERS_PER_SECOND_TO_KMH = 3.6;
+
+function useSimulatedPlanes(message){
+  if (usingLiveAircraft) {
+    if (selected && selected.live) selected = null;
+    livePlanes.forEach(v => map.removeLayer(v.marker));
+    livePlanes = [];
+    usingLiveAircraft = false;
+    simulatedPlanes.forEach(v => { if (visible('plane')) v.marker.addTo(map); });
+  }
+  flightStatus.textContent = message;
+  refreshVehicleLists();
+  showInfo();
+}
+
+function useLivePlanes(states){
+  const updated = [];
+  const existing = new Map(livePlanes.map(v => [v.icao, v]));
+  for (const state of states) {
+    const icao = state[0];
+    const lat = state[6], lon = state[5];
+    if (typeof icao !== 'string' || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    if (state[17] === 8) continue;
+    const callsign = typeof state[1] === 'string' ? state[1].trim() : '';
+    const v = existing.get(icao) || {
+      type:'plane', live:true, icao, id:callsign || icao.toUpperCase(),
+      line:'OpenSky Network', heading:0, speed:null, alt:null, next:'Live GPS position',
+      pos:[lat, lon], wait:0
+    };
+    v.id = callsign || icao.toUpperCase();
+    v.pos = [lat, lon];
+    v.heading = Number.isFinite(state[10]) ? Math.round(state[10]) : 0;
+    v.speed = Number.isFinite(state[9]) ? state[9] * METERS_PER_SECOND_TO_KMH : null;
+    v.alt = Number.isFinite(state[7]) ? state[7] * METERS_TO_FEET : null;
+    v.next = state[8] ? 'On ground' : 'Live GPS position';
+    updated.push(v);
+  }
+
+  const keep = new Set(updated.map(v => v.icao));
+  if (selected && !selected.live && selected.type === 'plane') selected = null;
+  if (selected && selected.live && !keep.has(selected.icao)) selected = null;
+  livePlanes.filter(v => !keep.has(v.icao)).forEach(v => map.removeLayer(v.marker));
+  usingLiveAircraft = true;
+  simulatedPlanes.forEach(v => map.removeLayer(v.marker));
+  updated.forEach(v => {
+    if (v.marker) {
+      v.marker.options.title = v.id;
+      draw(v);
+    } else {
+      addMarker(v);
+      if (!visible('plane')) v.marker.remove();
+    }
+  });
+  livePlanes = updated;
+  flightStatus.textContent = `Live flights via OpenSky · ${livePlanes.length} aircraft`;
+  refreshVehicleLists();
+  showInfo();
+}
+
+let fetchingFlights = false;
+async function updateFlights(){
+  if (fetchingFlights) return;
+  fetchingFlights = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(OPENSKY_URL, {signal:controller.signal});
+    if (!response.ok) throw new Error(`OpenSky returned HTTP ${response.status}`);
+    const data = await response.json();
+    if (!data || !Array.isArray(data.states)) throw new Error('OpenSky response did not contain aircraft states');
+    useLivePlanes(data.states);
+  } catch (error) {
+    console.warn('OpenSky flight update failed; using simulated aircraft.', error);
+    useSimulatedPlanes('OpenSky unavailable · simulated planes');
+  } finally {
+    clearTimeout(timeout);
+    fetchingFlights = false;
+  }
+}
+updateFlights();
+setInterval(updateFlights, 15000);
+
+/* ========== 8. ANIMATION LOOP ========== */
 let last = performance.now(), panelTime = 0;
 function frame(now){
   const dt = Math.min((now-last)/1000, 0.1) * SIM_SPEED;
   last = now;
-  if (playing) vehicles.forEach(v => { step(v,dt); locate(v); draw(v); });
+  if (playing) activeVehicles().filter(v => !v.live).forEach(v => { step(v,dt); locate(v); draw(v); });
   if (playing && now - panelTime > 1000) { showInfo(); panelTime = now; }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-
-/* ========== 8. PLUG IN REAL DATA LATER ==========
-   Aircraft and helicopters: OpenSky Network
-     GET https://opensky-network.org/api/states/all?lamin=26.3&lomin=75.2&lamax=27.4&lomax=76.4&extended=1
-     Each item in data.states: [1]=callsign, [5]=lng, [6]=lat, [7]=altitude (m),
-     [9]=speed (m/s), [10]=heading, [17]=category (8 = rotorcraft, often missing).
-     Check OpenSky's current login and rate limits. Keep secrets on a small
-     server of your own, never in this file.
-   Metro: GTFS-Realtime "VehiclePositions" (binary Protocol Buffers).
-     Decode it (e.g. with gtfs-realtime-bindings), ideally on your server.
-   In both cases: fetch every 10-30 s, set v.pos and v.heading from the
-   response, call draw(v), and skip step() and locate() for those vehicles.
-*/
 </script>
 </body>
 </html>
