@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jaipur Transit & Airspace Tracker (simulated)</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root{--bg:#101a2e;--line:#2a3a5c;--text:#e8edf7;--mute:#98a6c3;--metro:#ff6f9c;--plane:#5cc8ff;--heli:#ffc857}
+  *{box-sizing:border-box;margin:0}
+  body,html{height:100%;font-family:"Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--text)}
+  #map{position:fixed;inset:0;background:var(--bg)}
+  /* Darken only the OpenStreetMap tiles, not the markers */
+  .leaflet-tile-pane{filter:invert(1) hue-rotate(185deg) brightness(.9) contrast(.9) saturate(.6)}
+  .box{position:fixed;z-index:1000;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:14px;width:270px}
+  #controls{top:12px;right:12px}
+  #info{bottom:28px;right:12px;display:none}
+  h1{font-size:16px;margin-bottom:2px}
+  h2{font-size:18px}
+  small,dt{color:var(--mute)}
+  input[type=search],button{width:100%;margin-top:10px;padding:8px;border-radius:6px;border:1px solid var(--line);background:#182540;color:var(--text);font:inherit}
+  button{cursor:pointer}
+  label{display:flex;gap:8px;margin-top:8px;border-left:4px solid var(--c);padding-left:8px;cursor:pointer}
+  label span{margin-left:auto;color:var(--mute)}
+  dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin-top:8px}
+  .veh{display:grid;place-items:center;font-size:20px;border-radius:50%;border:2px solid var(--c);background:var(--bg);color:var(--c)}
+  .veh.sel{box-shadow:0 0 0 5px var(--c)}
+  .byline{margin-top:4px;font-size:12px;font-weight:700;color:var(--mute)}
+  /* Sits just right of the zoom buttons; the info panel may cover it on phones */
+  #badge{position:fixed;z-index:999;left:56px;bottom:10px;padding:6px 10px;font-size:12px;font-weight:600;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+  @media(max-width:600px){#badge{bottom:24px}}
+  @media(max-width:600px){.box{width:auto;left:8px;right:8px}#controls{top:8px}#info{bottom:24px}}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="box" id="controls">
+  <h1>Jaipur Transit & Airspace</h1>
+  <small>Simulated data, not real positions</small>
+  <div class="byline">Created by KESHAV NAGAR</div>
+  <input type="search" id="search" list="ids" placeholder="Search ID, e.g. AI-612, then Enter" aria-label="Search vehicle ID">
+  <datalist id="ids"></datalist>
+  <label style="--c:var(--metro)"><input type="checkbox" data-type="metro" checked>Metro trains<span id="n-metro"></span></label>
+  <label style="--c:var(--plane)"><input type="checkbox" data-type="plane" checked>Aeroplanes<span id="n-plane"></span></label>
+  <label style="--c:var(--heli)"><input type="checkbox" data-type="heli" checked>Helicopters<span id="n-heli"></span></label>
+  <button id="play">Pause</button>
+</div>
+<div class="box" id="info" aria-live="polite"></div>
+<div id="badge">Built by KESHAV NAGAR</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+/* ========== 1. MAP ========== */
+const map = L.map('map', {zoomControl:false}).setView([26.89, 75.80], 12);
+L.control.zoom({position:'bottomleft'}).addTo(map);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom:19, attribution:'&copy; OpenStreetMap contributors'
+}).addTo(map);
+
+/* ========== 2. ROUTES ==========
+   Each point is [lat, lng, name]. Coordinates are approximate. */
+const pinkLine = [
+  [26.8795,75.7500,'Mansarovar'], [26.8801,75.7644,'New Aatish Market'],
+  [26.8895,75.7680,'Vivek Vihar'], [26.8958,75.7685,'Shyam Nagar'],
+  [26.9011,75.7732,'Ram Nagar'], [26.9094,75.7826,'Civil Lines'],
+  [26.9187,75.7890,'Railway Station'], [26.9223,75.8001,'Sindhi Camp'],
+  [26.9270,75.8075,'Chandpole'], [26.9245,75.8188,'Choti Chaupar'],
+  [26.9231,75.8267,'Badi Chaupar']
+];
+const flights = {
+  delhi:  [[26.824,75.812,'Jaipur Airport'],[26.93,75.90,'Jamwa Ramgarh side'],[27.20,76.20,'Towards Delhi']],
+  mumbai: [[26.60,75.55,'Southwest entry'],[26.74,75.70,'Final approach'],[26.824,75.812,'Jaipur Airport']],
+  over:   [[27.05,75.45,'West waypoint'],[26.95,75.80,'Over Jaipur'],[26.80,76.20,'East waypoint']]
+};
+const helis = {
+  amer:   [[26.897,75.805,'City pad (demo)'],[26.955,75.845,'Jal Mahal'],[26.987,75.851,'Amer Fort']],
+  patrol: [[26.824,75.812,'Airport pad'],[26.855,75.800,'JLN Marg'],[26.895,75.805,'City pad (demo)']]
+};
+L.polyline(pinkLine.map(p=>[p[0],p[1]]), {color:'#ff6f9c',weight:4}).addTo(map);
+pinkLine.forEach(p => L.circleMarker([p[0],p[1]], {radius:4,color:'#ff6f9c',fillOpacity:1}).bindTooltip(p[2]).addTo(map));
+[...Object.values(flights), ...Object.values(helis)].forEach(r =>
+  L.polyline(r.map(p=>[p[0],p[1]]), {color:'#98a6c3',weight:1,dashArray:'4 8'}).addTo(map));
+
+/* ========== 3. VEHICLES ==========
+   start = 0 to 1, how far along the route the vehicle begins. */
+const TYPES = {metro:{icon:'🚇',label:'Metro train'}, plane:{icon:'✈',label:'Aeroplane'}, heli:{icon:'🚁',label:'Helicopter'}};
+const make = (id,type,route,line,speed,start,dir=1,alt=0) => ({id,type,route,line,speed,dir,cruise:alt,alt,start});
+const vehicles = [
+  make('JM-01','metro',pinkLine,'Pink Line',35,0.05),
+  make('JM-02','metro',pinkLine,'Pink Line',35,0.45),
+  make('JM-03','metro',pinkLine,'Pink Line',35,0.80,-1),
+  make('AI-612','plane',flights.delhi,'Jaipur to Delhi',420,0.1,1,14000),
+  make('6E-204','plane',flights.mumbai,'Mumbai to Jaipur',320,0.2,1,9000),
+  make('QP-118','plane',flights.over,'Overflight',760,0.5,1,34000),
+  make('VT-HLA','heli',helis.amer,'Amer sightseeing',140,0.3,1,2500),
+  make('VT-HLB','heli',helis.patrol,'Airport shuttle',160,0.6,1,2000)
+];
+
+/* ========== 4. SIMULATION MATH ========== */
+const km = (a,b) => map.distance([a[0],a[1]], [b[0],b[1]]) / 1000;
+vehicles.forEach(v => {
+  v.segs = v.route.slice(1).map((p,i) => km(v.route[i], p));
+  v.length = v.segs.reduce((a,b)=>a+b, 0);
+  v.d = v.start * v.length;   // distance travelled along route (km)
+  v.wait = 0;                 // seconds left stopped
+});
+const SIM_SPEED = 5;          // 5x real time, so movement is visible
+
+function step(v, dt){
+  if (v.wait > 0) { v.wait -= dt; return; }
+  const old = v.d;
+  v.d += v.dir * v.speed * dt / 3600;
+  // Metro trains dwell at each station they reach
+  if (v.type === 'metro') {
+    let s = 0;
+    for (const mark of [0, ...v.segs.map(x => s += x)]) {
+      if ((v.dir > 0 && old < mark && v.d >= mark) || (v.dir < 0 && old > mark && v.d <= mark)) {
+        v.d = mark; v.wait = 20;
+      }
+    }
+  }
+  // At either end: planes restart, metros and helicopters turn back
+  if (v.d >= v.length || v.d <= 0) {
+    if (v.type === 'plane') v.d = 0;
+    else { v.d = Math.max(0, Math.min(v.length, v.d)); v.dir *= -1; }
+  }
+}
+
+// Turn "distance along route" into position, heading and next stop
+function locate(v){
+  let d = v.d, i = 0;
+  while (i < v.segs.length-1 && d > v.segs[i]) d -= v.segs[i++];
+  const a = v.route[i], b = v.route[i+1], t = Math.min(1, d / v.segs[i]);
+  v.pos = [a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t];
+  const dx = (b[1]-a[1]) * Math.cos(a[0]*Math.PI/180), dy = b[0]-a[0];
+  v.heading = Math.round((Math.atan2(dx*v.dir, dy*v.dir)*180/Math.PI + 360) % 360);
+  v.next = (v.dir > 0 ? b : a)[2];
+  // Planes climb after take-off and descend before landing at Jaipur
+  if (v.type === 'plane') {
+    const f = v.d / v.length;
+    if (v.route === flights.delhi)  v.alt = Math.round(1300 + (v.cruise-1300)*f);
+    if (v.route === flights.mumbai) v.alt = Math.round(1300 + (v.cruise-1300)*(1-f));
+  }
+}
+
+/* ========== 5. MARKERS AND INFO PANEL ========== */
+let selected = null, playing = true;
+const info = document.getElementById('info');
+const visible = t => document.querySelector(`[data-type="${t}"]`).checked;
+
+function makeIcon(v){
+  // The ✈ glyph points east, so subtract 90 degrees from the compass heading
+  const turn = v.type === 'plane' ? `transform:rotate(${v.heading-90}deg)` : '';
+  return L.divIcon({className:'', iconSize:[34,34], html:
+    `<div class="veh ${v===selected?'sel':''}" style="--c:var(--${v.type});width:34px;height:34px"><span style="${turn}">${TYPES[v.type].icon}</span></div>`});
+}
+function showInfo(){
+  info.style.display = selected ? 'block' : 'none';
+  if (!selected) return;
+  const v = selected, moving = v.wait <= 0;
+  const status = !playing ? 'Paused' : v.type==='metro' ? (moving?'In transit':'At station') : 'Airborne';
+  const rows = [
+    ['Type', TYPES[v.type].label],
+    [v.type==='metro'?'Line':'Route', v.line],
+    ['Speed', `${moving && playing ? v.speed : 0} km/h`],
+    ...(v.type==='metro' ? [] : [['Altitude', `${v.alt.toLocaleString()} ft`], ['Heading', `${v.heading}°`]]),
+    ['Status', status], ['Next', v.next]
+  ];
+  info.innerHTML = `<h2>${v.id}</h2><dl>${rows.map(r=>`<dt>${r[0]}</dt><dd>${r[1]}</dd>`).join('')}</dl><button onclick="select(null)">Close</button>`;
+}
+// Rebuild the panel only on selection and once a second, so Close stays clickable
+function select(v){ selected = v; vehicles.forEach(draw); showInfo(); }
+
+function draw(v){
+  v.marker.setLatLng(v.pos);
+  // Replace the icon only when its look changes (keeps clicks reliable)
+  const key = `${v.heading}|${v===selected}`;
+  if (v.key !== key) { v.marker.setIcon(makeIcon(v)); v.key = key; }
+}
+vehicles.forEach(v => {
+  locate(v);
+  v.marker = L.marker(v.pos, {title:v.id}).on('click', ()=>select(v)).addTo(map);
+  draw(v);
+  document.getElementById('ids').insertAdjacentHTML('beforeend', `<option value="${v.id}">`);
+});
+
+/* ========== 6. CONTROLS ========== */
+Object.keys(TYPES).forEach(t => document.getElementById('n-'+t).textContent = vehicles.filter(v=>v.type===t).length);
+document.querySelectorAll('[data-type]').forEach(box => box.onchange = () => {
+  vehicles.filter(v=>v.type===box.dataset.type).forEach(v => box.checked ? v.marker.addTo(map) : v.marker.remove());
+  if (selected && !visible(selected.type)) select(null);
+});
+document.getElementById('play').onclick = e => {
+  playing = !playing;
+  e.target.textContent = playing ? 'Pause' : 'Play';
+  showInfo();
+};
+document.getElementById('search').onchange = e => {
+  const q = e.target.value.trim().toLowerCase();
+  if (!q) return;
+  const v = vehicles.find(x => x.id.toLowerCase().includes(q));
+  if (!v) { e.target.value=''; e.target.placeholder=`No match for "${q}". Try JM-01`; return; }
+  const box = document.querySelector(`[data-type="${v.type}"]`);
+  if (!box.checked) { box.checked = true; box.onchange(); }
+  select(v); map.setView(v.pos, 14);
+};
+
+/* ========== 7. ANIMATION LOOP ========== */
+let last = performance.now(), panelTime = 0;
+function frame(now){
+  const dt = Math.min((now-last)/1000, 0.1) * SIM_SPEED;
+  last = now;
+  if (playing) vehicles.forEach(v => { step(v,dt); locate(v); draw(v); });
+  if (playing && now - panelTime > 1000) { showInfo(); panelTime = now; }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ========== 8. PLUG IN REAL DATA LATER ==========
+   Aircraft and helicopters: OpenSky Network
+     GET https://opensky-network.org/api/states/all?lamin=26.3&lomin=75.2&lamax=27.4&lomax=76.4&extended=1
+     Each item in data.states: [1]=callsign, [5]=lng, [6]=lat, [7]=altitude (m),
+     [9]=speed (m/s), [10]=heading, [17]=category (8 = rotorcraft, often missing).
+     Check OpenSky's current login and rate limits. Keep secrets on a small
+     server of your own, never in this file.
+   Metro: GTFS-Realtime "VehiclePositions" (binary Protocol Buffers).
+     Decode it (e.g. with gtfs-realtime-bindings), ideally on your server.
+   In both cases: fetch every 10-30 s, set v.pos and v.heading from the
+   response, call draw(v), and skip step() and locate() for those vehicles.
+*/
+</script>
+</body>
+</html>
