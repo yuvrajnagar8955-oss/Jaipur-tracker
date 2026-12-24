@@ -27,6 +27,9 @@
   .veh.sel{box-shadow:0 0 0 5px var(--c)}
   .live-badge{position:absolute;top:-8px;right:-22px;padding:2px 4px;border-radius:4px;background:#1b9b75;color:#fff;font-size:8px;font-weight:700;letter-spacing:.3px}
   .byline{margin-top:4px;font-size:12px;font-weight:700;color:var(--mute)}
+  .flight-status-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:3px}
+  #retry-flights{width:auto;margin:0;padding:3px 8px;font-size:11px}
+  #retry-flights:disabled{cursor:wait;opacity:.65}
   /* Sits just right of the zoom buttons; the info panel may cover it on phones */
   #badge{position:fixed;z-index:999;left:56px;bottom:10px;padding:6px 10px;font-size:12px;font-weight:600;background:var(--bg);border:1px solid var(--line);border-radius:8px}
   @media(max-width:600px){#badge{bottom:24px}}
@@ -38,7 +41,7 @@
 
 <div class="box" id="controls">
   <h1>Jaipur Transit & Airspace</h1>
-  <small id="flight-status">Loading live flight data…</small>
+  <div class="flight-status-row"><small id="flight-status">Loading live flight data…</small><button id="retry-flights" type="button">Retry</button></div>
   <div class="byline">Created by KESHAV NAGAR</div>
   <input type="search" id="search" list="ids" placeholder="Search ID, e.g. AI-612, then Enter" aria-label="Search vehicle ID">
   <datalist id="ids"></datalist>
@@ -290,25 +293,46 @@ function useLivePlanes(states){
 }
 
 let fetchingFlights = false;
-async function updateFlights(){
-  if (fetchingFlights) return;
-  fetchingFlights = true;
+const retryFlightsButton = document.getElementById('retry-flights');
+
+async function fetchOpenSkyData(url, source){
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);
   try {
-    const response = await fetch(OPENSKY_URL, {signal:controller.signal});
-    if (!response.ok) throw new Error(`OpenSky returned HTTP ${response.status}`);
+    const response = await fetch(url, {signal:controller.signal});
+    if (!response.ok) throw new Error(`${source} returned HTTP ${response.status}`);
     const data = await response.json();
-    if (!data || !Array.isArray(data.states)) throw new Error('OpenSky response did not contain aircraft states');
-    useLivePlanes(data.states);
-  } catch (error) {
-    console.warn('OpenSky flight update failed; using simulated aircraft.', error);
-    useSimulatedPlanes('OpenSky unavailable · simulated planes');
+    if (!data || !Array.isArray(data.states)) throw new Error(`${source} response did not contain aircraft states`);
+    return data;
   } finally {
     clearTimeout(timeout);
-    fetchingFlights = false;
   }
 }
+
+async function updateFlights(){
+  if (fetchingFlights) return;
+  fetchingFlights = true;
+  retryFlightsButton.disabled = true;
+  flightStatus.textContent = 'Loading live flight data…';
+  try {
+    let data;
+    try {
+      data = await fetchOpenSkyData(OPENSKY_URL, 'OpenSky');
+    } catch (directError) {
+      console.error('Direct OpenSky request failed; trying the CORS proxy.', directError);
+      const proxyUrl = `https://corsproxy.io/?url=${encodeURIComponent(OPENSKY_URL)}`;
+      data = await fetchOpenSkyData(proxyUrl, 'OpenSky CORS proxy');
+    }
+    useLivePlanes(data.states);
+  } catch (error) {
+    console.error('OpenSky and CORS proxy requests failed; using simulated aircraft.', error);
+    useSimulatedPlanes('OpenSky unavailable · simulated planes');
+  } finally {
+    fetchingFlights = false;
+    retryFlightsButton.disabled = false;
+  }
+}
+retryFlightsButton.onclick = updateFlights;
 updateFlights();
 setInterval(updateFlights, 15000);
 
