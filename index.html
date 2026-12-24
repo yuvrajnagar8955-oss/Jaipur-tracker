@@ -233,6 +233,7 @@ document.getElementById('search').onchange = e => {
 /* ========== 7. LIVE AIRCRAFT ========== */
 const OPENSKY_URL = 'https://opensky-network.org/api/states/all?lamin=25.5&lomin=74.5&lamax=28.0&lomax=77.0&extended=1';
 const ADSB_LOL_URL = 'https://api.adsb.lol/v2/point/26.91/75.79/150';
+const AIRPLANES_LIVE_URL = 'https://api.airplanes.live/v2/point/26.91/75.79/150';
 const METERS_TO_FEET = 3.28084;
 const METERS_PER_SECOND_TO_KMH = 3.6;
 const KNOTS_TO_KMH = 1.852;
@@ -324,7 +325,7 @@ function normalizeOpenSky(states){
   }));
 }
 
-function normalizeAdsbLol(aircraft){
+function normalizeAdsbAircraft(aircraft){
   return aircraft.map(state => ({
     icao:state.hex,
     callsign:typeof state.flight === 'string' ? state.flight.trim() : '',
@@ -359,14 +360,21 @@ async function updateFlights(){
         source = 'OpenSky proxy';
       } catch (proxyError) {
         console.error('OpenSky CORS proxy failed; trying ADSB.lol.', proxyError);
-        const data = await fetchJsonData(ADSB_LOL_URL, 'ADSB.lol', result => result && Array.isArray(result.ac));
-        aircraft = normalizeAdsbLol(data.ac);
-        source = 'ADSB.lol';
+        try {
+          const data = await fetchJsonData(ADSB_LOL_URL, 'ADSB.lol', result => result && Array.isArray(result.ac));
+          aircraft = normalizeAdsbAircraft(data.ac);
+          source = 'ADSB.lol';
+        } catch (adsbLolError) {
+          console.error('ADSB.lol failed; trying airplanes.live.', adsbLolError);
+          const data = await fetchJsonData(AIRPLANES_LIVE_URL, 'airplanes.live', result => result && Array.isArray(result.ac));
+          aircraft = normalizeAdsbAircraft(data.ac);
+          source = 'airplanes.live';
+        }
       }
     }
     useLivePlanes(aircraft, source);
   } catch (error) {
-    console.error('OpenSky, CORS proxy, and ADSB.lol requests failed; using simulated aircraft.', error);
+    console.error('OpenSky, CORS proxy, ADSB.lol, and airplanes.live requests failed; using simulated aircraft.', error);
     useSimulatedPlanes('Live flight APIs unavailable · simulated planes');
   } finally {
     fetchingFlights = false;
